@@ -1,6 +1,6 @@
 # millwork-mcp
 
-[![M8ven Verified](https://m8ven.ai/badge/mcp/toolibi/millwork-mcp?variant=verified)](https://m8ven.ai/mcp/toolibi/millwork-mcp?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/toolibi-millwork-mcp-q8mvw6?v=8af5055c975a51d9398c16dfdbb6d1df)](https://m8ven.ai/mcp/toolibi-millwork-mcp-q8mvw6?s=readme)
 
 > **Source-available, not open source.** Copyright (c) 2026 Prince Boafo. Free to read, evaluate, and use for personal, educational, and research purposes under the [PolyForm Noncommercial License 1.0.0](LICENSE). **Any business use, resale, hosting, or reuse in another product requires a commercial license.** See [COMMERCIAL.md](COMMERCIAL.md).
 
