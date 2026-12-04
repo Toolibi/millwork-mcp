@@ -1,3 +1,7 @@
+import pytest
+
+pytest.importorskip("mcp", reason="needs the mcp package (pip install -r requirements.txt)")
+
 # Copyright (c) 2026 Prince Boafo. All rights reserved.
 # Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 # Commercial use requires a separate license from the author - see COMMERCIAL.md.
@@ -6,7 +10,6 @@
 import json
 from pathlib import Path
 
-import pytest
 from starlette.testclient import TestClient
 
 from millwork_mcp.http_server import build_app, load_keys

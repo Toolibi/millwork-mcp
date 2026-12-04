@@ -410,7 +410,9 @@ def _drawer_boxes(cab: Cabinet, job: Job, std: ConstructionStandard,
     dt = std.drawer_side_t
     parts = []
     for i, fh in enumerate(fronts, 1):
-        box_h = max(min(math.floor((fh - 1.5) * 2) / 2, 10.0), 3.0)  # round down to 1/2"
+        # 1.5" between front and box height, rounded down to 1/2", 10" max. Never pushed
+        # back up: a front too short for a 3" box is a schedule error (validation).
+        box_h = min(math.floor((fh - 1.5) * 2) / 2, 10.0)
         parts.append(Part(cab.tag, f"Drw{i} Side", "BB-58", sl, box_h, 2 * q, {"L1": True}))
         parts.append(Part(cab.tag, f"Drw{i} Front/Back", "BB-58", box_w - 2 * dt, box_h, 2 * q,
                           {"L1": True}))

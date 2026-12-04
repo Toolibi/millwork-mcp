@@ -10,6 +10,8 @@ this module does the arithmetic deterministically.
 """
 from __future__ import annotations
 
+import re
+
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -61,7 +63,10 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
     mats = materials_from_pricing(pricing)
     hw = pricing["hardware"]
     lab = pricing["labor"]
-    from .validation import part_errors, schedule_errors
+    from .validation import part_errors, pricing_errors, schedule_errors
+    errs = pricing_errors(pricing)
+    if errs:
+        raise ValueError("Not estimated - price list error: " + " | ".join(errs[:10]))
     errs = schedule_errors(job, std, mats)
     if errs:
         raise ValueError("Not estimated - fix the schedule first: " + " | ".join(errs))
@@ -72,6 +77,7 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
 
     nests: dict = {}
     material_lines = []
+    unpriced: list[str] = []      # oversize parts no stock sheet size can hold
     prelam_sheets = 0
     if machine.is_nested:
         # --- sheet goods from the router nest: parts cut straight from full sheets ---
@@ -81,14 +87,14 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
             if "+" in key:
                 lam = key.split("+")[1]
                 prelam_sheets += res.sheet_count
-                n = res.sheet_count + len(res.unplaced)
-                material_lines.append(_material_line(core, mats[core], n,
-                                                     res.yield_pct, _oversize_note(res, "core for pre-lam sheets")))
-                material_lines.append(_material_line(lam, mats[lam], n,
-                                                     res.yield_pct, _oversize_note(res, "pressed on full sheets before nesting")))
+                material_lines.append(_material_line(core, mats[core], res.sheet_count,
+                                                     res.yield_pct, "core for pre-lam sheets"))
+                material_lines.append(_material_line(lam, mats[lam], res.sheet_count,
+                                                     res.yield_pct, "pressed on full sheets before nesting"))
+                material_lines += _oversize_lines(res, [mats[core], mats[lam]], unpriced)
             else:
-                material_lines.append(_material_line(core, mats[core], res.sheet_count + len(res.unplaced),
-                                                     res.yield_pct, _oversize_note(res)))
+                material_lines.append(_material_line(core, mats[core], res.sheet_count, res.yield_pct))
+                material_lines += _oversize_lines(res, [mats[core]], unpriced)
     else:
         # --- panel saw: nest what the saw really cuts (grain-match and pre-lam blanks) ---
         for code, plist in group_parts(prepare_for_saw(parts)).items():
@@ -97,8 +103,8 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
             res = nest_parts(plist, mats[code], kerf=pricing.get("kerf", 0.125),
                              trim=pricing.get("trim", 0.25))
             nests[code] = res
-            material_lines.append(_material_line(code, mats[code], res.sheet_count + len(res.unplaced),
-                                                 res.yield_pct, _oversize_note(res)))
+            material_lines.append(_material_line(code, mats[code], res.sheet_count, res.yield_pct))
+            material_lines += _oversize_lines(res, [mats[code]], unpriced)
 
     eb_lf = sum(p.edgeband_lf for p in parts) * (1 + pricing.get("edgeband_waste", 0.10))
     eb_cost = eb_lf * pricing["edgeband_per_lf"]
@@ -190,8 +196,11 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
         "grain_match_groups": gm_groups,
         "prelam_panels": prelam_panels,
         "machine": machine.name,
-        "review_flags": review_job(job, mats) + _machine_flags(machine, nests),
+        "review_flags": review_job(job, mats) + _machine_flags(machine, nests)
+                        + [f"PRICE INCOMPLETE - {u}" for u in unpriced],
         "materials": material_lines,
+        "price_complete": not unpriced,
+        "unpriced_parts": unpriced,
         "edgeband": {"lf": round(eb_lf, 1), "cost": round(eb_cost, 2)},
         "hardware": hardware_lines,
         "labor": {"hours": round(labor_hours, 2), "rate": lab["rate_per_hr"],
@@ -209,14 +218,36 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
     }
 
 
-def _oversize_note(res, note: str = "") -> str:
-    """Parts bigger than the sheet are not in the nest; price each as one more full sheet so
-    the quote is never short. Export is blocked until they are split or re-sized."""
-    if not res.unplaced:
-        return note
-    extra = (f"includes {len(res.unplaced)} sheet(s) for parts larger than the sheet - "
-             "priced at one full sheet each until split or ordered oversize")
-    return f"{note}; {extra}" if note else extra
+OVERSIZE_RE = re.compile(r"\(([\d.]+) x ([\d.]+)\) exceeds sheet")
+OVERSIZE_ALLOWANCE = 0.5   # trim + tool clearance around one part on its own sheet
+
+
+def _oversize_lines(res, materials: list[Material], unpriced: list[str]) -> list[dict]:
+    """Parts larger than the standard sheet aren't in the nest. Price each on the cheapest
+    bigger sheet the supplier sells (material.sheet_options) that actually holds it; if no
+    stock size does, say so - the quote is marked incomplete rather than guessed."""
+    lines = []
+    for u in res.unplaced:
+        m = OVERSIZE_RE.search(u)
+        if not m:
+            unpriced.append(u)
+            continue
+        L, W = float(m.group(1)) + OVERSIZE_ALLOWANCE, float(m.group(2)) + OVERSIZE_ALLOWANCE
+        for mat in materials:
+            fits = [o for o in (mat.sheet_options or [])
+                    if (L <= o["length"] and W <= o["width"])
+                    or (not mat.grained and L <= o["width"] and W <= o["length"])]
+            if not fits:
+                unpriced.append(f"{mat.code}: {u} - no stock sheet size holds it; get a quote "
+                                "for oversize stock or split the part")
+                continue
+            best = min(fits, key=lambda o: o["cost"])
+            lines.append({"material": mat.code,
+                          "description": f"{mat.description} ({best['label']} sheet for oversize "
+                                         f"part: {u.split(' (')[0]})",
+                          "sheets": 1, "yield_pct": 0.0, "unit_cost": best["cost"],
+                          "cost": round(best["cost"], 2)})
+    return lines
 
 
 def oversize_parts(nests: dict) -> list[str]:

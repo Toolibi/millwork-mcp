@@ -137,6 +137,7 @@ def test_concurrent_writes_do_not_lose_updates(store):
 
 
 def test_server_tools_registered():
+    pytest.importorskip("mcp")
     from millwork_mcp import server
     names = set(server.mcp._tool_manager._tools)
     assert {"inventory_status", "check_job_materials", "reserve_job_materials",

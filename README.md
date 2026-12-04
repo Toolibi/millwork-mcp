@@ -127,6 +127,16 @@ Added after a shop engineer stress-tested the server with bad and edge-case inpu
 5. **Inventory approval.** All six stock-changing tools preview first and need approval tied to the stock as it was at preview. Stock can't go below zero unless the person says the job was really cut. File locking works on Windows and Linux.
 6. **Your own standard.** `get_construction_standard` shows every construction setting. A job can override any of them with `"construction": {...}`, and the overrides are range-checked.
 
+A second stress test of v0.6.0 found 9 more issues. All are fixed, each with a test (`tests/test_shop_review_2.py`):
+
+- **Depth vs. thickness.** No blind bore, hinge cup or dado may leave less than 1/8" of material, so a 1/2" cup in a 1/2" door or a 1" dado in a 3/4" side is blocked. Through-holes must match the panel.
+- **Strict numbers.** `2.0` doors is read as 2, `201.0` is still over the limit, and NaN and fractions are rejected. Negative or non-numeric prices, rates and sheet sizes in the price list stop the quote.
+- **Transactional exports.** Files are written to a staging folder and moved into place only when every one has been written. The previous export's leftovers are removed last. If anything fails part way, the previous export is untouched.
+- **Approval codes** are bound to the job, the whole price list, the whole machine profile and the output folder. Each code works once and expires after 15 minutes (`MILLWORK_APPROVAL_TTL`). Codes are signed with a private key: `MILLWORK_APPROVAL_SECRET`, or a random key created in `~/.millwork-mcp` (`MILLWORK_KEY_DIR`) and readable only by its owner.
+- **Windows-safe names.** Tags that differ only by case (`X` / `x`) are refused.
+- **Drawer clearance.** The 1.5" front-to-box clearance is never overridden. Fronts too short for a 3" box are an error.
+- **Oversize pricing.** A part larger than the standard sheet is priced on the cheapest bigger sheet the supplier sells that actually holds it. If none does, the quote is marked `price_complete: false`.
+
 ## Related work
 
 - [cabinet-mcp](https://github.com/chemrich/cabinet-mcp): frameless cabinet design with an MCP server, guillotine sheet layouts, and hardware part numbers. It has no CNC output and is aimed at small shops.

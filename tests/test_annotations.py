@@ -1,3 +1,7 @@
+import pytest
+
+pytest.importorskip("mcp", reason="needs the mcp package (pip install -r requirements.txt)")
+
 import asyncio
 
 from millwork_mcp.server import mcp

@@ -30,18 +30,19 @@ MAX_SHELVES = 12
 MIN_INSIDE = 3.0       # smallest usable box interior, inches
 MIN_DOOR_W = 4.0
 MIN_DOOR_H = 6.0
-MIN_DRAWER_FRONT_H = 3.5
+MIN_DRAWER_FRONT_H = 4.5   # 1.5" front-to-box clearance + the 3" smallest box
 TOL = 1e-3
+MIN_REMAIN = 0.125     # material left under any blind bore, cup or dado
+THROUGH_OVER = 1 / 16  # most a through-hole may go past the panel
 
 
 def _int_field(c, name: str, lo: int, hi: int, errs: list[str]) -> None:
     v = getattr(c, name)
-    if isinstance(v, bool) or not isinstance(v, int) or isinstance(v, float):
-        if isinstance(v, float) and v.is_integer():
-            return
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or \
+            (isinstance(v, float) and not (math.isfinite(v) and v.is_integer())):
         errs.append(f"{c.tag}: {name} must be a whole number (got {v!r})")
     elif not lo <= v <= hi:
-        errs.append(f"{c.tag}: {name} {v} is out of range ({lo}-{hi})")
+        errs.append(f"{c.tag}: {name} {v:g} is out of range ({lo}-{hi})")
 
 
 def _num_field(c, name: str, errs: list[str]) -> bool:
@@ -67,12 +68,13 @@ def schedule_errors(job: Job, std=None, materials: dict[str, Material] | None = 
         return ["Job has no cabinets"]
 
     tags = [str(c.tag) for c in job.cabinets]
-    for d in sorted({t for t in tags if tags.count(t) > 1}):
+    for d in sorted({t for t in tags if tags.count(t) > 1}):  # exact duplicates
         errs.append(f"Duplicate cabinet tag {d} - give each line its own tag or use qty "
                     "(duplicate tags overwrite each other's machining files)")
     by_file: dict[str, set] = {}
     for tg in tags:
-        by_file.setdefault(re.sub(r"[^A-Za-z0-9_-]+", "_", tg).strip("_"), set()).add(tg)
+        # Windows file names ignore case: "X" and "x" are the same file
+        by_file.setdefault(re.sub(r"[^A-Za-z0-9_-]+", "_", tg).strip("_").lower(), set()).add(tg)
     for f, group in sorted(by_file.items()):
         if len(group) > 1:
             errs.append(f"Cabinet tags {', '.join(sorted(group))} map to the same file name "
@@ -142,6 +144,9 @@ def schedule_errors(job: Job, std=None, materials: dict[str, Material] | None = 
                 errs.append(f"{c.tag}: {c.drawers} drawers in {c.height}\" are {fh:.2f}\" fronts - "
                             f"minimum {MIN_DRAWER_FRONT_H}\"")
         elif c.drawers and c.type != "drawer_base":
+            if std.top_drawer_front_h < MIN_DRAWER_FRONT_H:
+                errs.append(f"{c.tag}: drawer fronts {std.top_drawer_front_h}\" high are too short "
+                            f"for a drawer box (minimum {MIN_DRAWER_FRONT_H}\")")
             door_h = region_h - c.drawers * (std.top_drawer_front_h + gap)
             if c.doors and door_h < MIN_DOOR_H:
                 errs.append(f"{c.tag}: {c.drawers} drawer(s) leave {door_h:.2f}\" for the doors - "
@@ -203,13 +208,27 @@ def part_errors(parts: list[Part], materials: dict[str, Material] | None = None)
             errs.append(f"{label}: {o.get('op')} {r}")
         if len(bad) > 3:
             errs.append(f"{label}: {len(bad) - 3} more operations off the part")
+        th = materials[p.material].thickness if materials and p.material in materials else None
+        if th:
+            for o in p.machining:
+                d = o.get("depth")
+                if d is None or o.get("op") == "edge_drill":
+                    continue
+                if o.get("through"):
+                    if not th - TOL <= d <= th + THROUGH_OVER:
+                        errs.append(f"{label}: through-hole {d}\" deep in {th}\" material")
+                elif d > th - MIN_REMAIN + TOL:
+                    what = "hinge cup" if o.get("op") == "pocket" else o.get("op")
+                    errs.append(f"{label}: {what} {d}\" deep in {th}\" {p.material} - leaves "
+                                f"{max(th - d, 0):.3f}\" (minimum {MIN_REMAIN}\"); it would break "
+                                "through or blow out")
         bt = backs.get(p.cabinet_tag)
         if bt and p.name.startswith("Side"):
             for o in p.machining:
                 if o.get("op") == "dado" and o.get("width", 0) + TOL < bt:
                     errs.append(f"{label}: back dado {o['width']}\" is narrower than the "
                                 f"{bt}\" back - the back will not go in")
-    return errs
+    return list(dict.fromkeys(errs))   # one line per problem, not one per hole
 
 
 def standard_from_overrides(overrides: dict | None):
@@ -233,3 +252,36 @@ def standard_from_overrides(overrides: dict | None):
         vals[k] = float(v)
     from dataclasses import replace
     return replace(std, **vals)
+
+
+def pricing_errors(pricing: dict) -> list[str]:
+    """A price list that can't produce an honest quote: negative or non-numeric costs,
+    rates and factors, materials with no thickness or sheet size."""
+    errs: list[str] = []
+
+    def walk(v, path):
+        if isinstance(v, bool):
+            return
+        if isinstance(v, (int, float)):
+            if not math.isfinite(v) or v < 0:
+                errs.append(f"{path} = {v} - prices, rates and sizes must be 0 or more")
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                if not str(k).startswith("_"):
+                    walk(x, f"{path}.{k}" if path else str(k))
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                walk(x, f"{path}[{i}]")
+
+    walk(pricing, "")
+    for m in pricing.get("materials", []):
+        for k in ("thickness", "sheet_length", "sheet_width"):
+            if k in m and isinstance(m[k], (int, float)) and m[k] <= 0:
+                errs.append(f"material {m.get('code')}: {k} must be greater than 0")
+        for o in m.get("sheet_options", []) or []:
+            if o.get("length", 1) <= 0 or o.get("width", 1) <= 0:
+                errs.append(f"material {m.get('code')}: sheet option {o.get('label')} has no size")
+    for k, f in (pricing.get("joinery_assembly_factor") or {}).items():
+        if isinstance(f, (int, float)) and f <= 0:
+            errs.append(f"joinery_assembly_factor.{k} must be greater than 0")
+    return errs

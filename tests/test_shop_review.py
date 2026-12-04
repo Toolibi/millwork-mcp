@@ -121,8 +121,8 @@ def test_08_oversize_parts_are_priced_and_block_export(tmp_path):
     d = job(cab(tag="T1", type="tall", height=110, depth=24, doors=1))
     for machine in (None, PANEL_SAW):
         est = estimate_job(job_from_dict(d), PRICING, machine=machine)
-        case = next(m for m in est["materials"] if m["material"] == "MEL-WHT-34")
-        assert case["sheets"] >= 3 and "larger than the sheet" in case["description"]
+        big = [m for m in est["materials"] if "oversize part" in m["description"]]
+        assert len(big) >= 3 and all(m["cost"] > 0 for m in big)   # priced, not dropped
         assert any("will not fit" in f for f in est["review_flags"])
     with pytest.raises(ValueError, match="larger than the sheet"):
         run_job(d, PRICING, tmp_path)
@@ -147,6 +147,7 @@ def test_10_removed_cabinet_leaves_no_old_programs(tmp_path):
 
 
 def test_11_construction_standard_is_exposed_and_validated():
+    pytest.importorskip("mcp")
     from millwork_mcp.server import get_construction_standard
     assert "back_dado_depth" in get_construction_standard()["defaults"]
     parts = built(job(cab(), construction={"back_dado_depth": 0.5}))
@@ -185,6 +186,7 @@ def test_14_consume_refuses_to_go_below_zero(tmp_path):
 
 
 def test_15_stock_changes_need_approval(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
     import millwork_mcp.server as srv
     monkeypatch.setattr(srv, "INVENTORY", I.InventoryStore(
         tmp_path / "inv.json", seed=ROOT / "examples" / "inventory.json"))

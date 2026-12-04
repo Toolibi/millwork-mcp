@@ -23,7 +23,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
 
-from .approval import approval_code, approved, fingerprint
+from .approval import approval_code, check, fingerprint, spend
 from .construction import ConstructionStandard, build_parts, review_job, standard_for
 from .estimate import load_pricing, materials_from_pricing
 from .models import Cabinet
@@ -309,7 +309,8 @@ async def _stock_change(action: str, args: dict, change, approval: str,
     p = load_pricing(PRICING_PATH)
     snapshot = INVENTORY.read()
     payload = {"args": args, "stock": fingerprint(snapshot)}
-    if not approved(action, payload, approval):
+    why = check(action, payload, approval)
+    if why:
         preview = change(copy.deepcopy(snapshot), p)       # raises on bad input, nothing saved
         code = approval_code(action, payload)
         ok = await _ask_person(ctx, f"{describe}? This changes stock. Preview: "
@@ -317,10 +318,17 @@ async def _stock_change(action: str, args: dict, change, approval: str,
         if ok is False:
             return {"status": "declined", "preview": preview, "changed": False}
         if not ok:
-            return {"status": "needs_approval", "changed": False, "preview": preview,
-                    "approval_code": code,
-                    "next": "Stock was NOT changed. Show the person this preview; only after "
-                            "they approve, call again with this approval_code."}
+            out = {"status": "needs_approval", "changed": False, "preview": preview,
+                   "approval_code": code,
+                   "next": "Stock was NOT changed. Show the person this preview; only after "
+                           "they approve, call again with this approval_code (works once, "
+                           "15 minutes)."}
+            if approval:
+                out["approval_refused"] = why
+            return out
+        approval = code
+    if not spend(approval):
+        raise ValueError("That approval code was already used")
     with INVENTORY.transaction() as inv:
         if fingerprint(inv) != payload["stock"]:
             raise ValueError("Stock changed since this was previewed - preview it again "
