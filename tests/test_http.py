@@ -88,6 +88,11 @@ def test_job_number_cannot_escape_the_output_folder(client, tmp_path, monkeypatc
     evil = dict(SAMPLE, job_number="../../etc/evil")
     r = rpc(client, "tools/call", {"name": "estimate_and_export", "arguments": {"job": evil}})
     assert r.status_code == 200
+    assert not (tmp_path / "out").exists()          # preview only: nothing written yet
+    code = json.loads(r.json()["result"]["content"][0]["text"])["approval_code"]
+    r = rpc(client, "tools/call", {"name": "estimate_and_export",
+                                   "arguments": {"job": evil, "approval": code}})
+    assert r.status_code == 200
     written = [p for p in (tmp_path / "out").iterdir()]
     assert len(written) == 1 and written[0].parent == tmp_path / "out"
     assert not (tmp_path / "etc").exists()

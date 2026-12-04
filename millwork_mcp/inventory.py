@@ -22,7 +22,11 @@ change. Point MILLWORK_INVENTORY at persistent storage (on Azure App Service: /h
 from __future__ import annotations
 
 import contextlib
-import fcntl
+try:                       # POSIX
+    import fcntl
+except ImportError:        # Windows
+    fcntl = None
+    import msvcrt
 import json
 import math
 import os
@@ -108,6 +112,28 @@ def catalog(pricing: dict) -> dict[str, dict]:
 
 
 # ----------------------------------------------------------------------------- storage
+def _lock(fh) -> None:
+    """Exclusive lock on the lock file - fcntl on Linux/macOS, msvcrt on Windows."""
+    if fcntl is not None:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return
+    fh.seek(0)
+    while True:
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)   # blocks ~10s, then raises
+            return
+        except OSError:
+            continue
+
+
+def _unlock(fh) -> None:
+    if fcntl is not None:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return
+    fh.seek(0)
+    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 class InventoryStore:
     """One JSON file. Every change runs inside `transaction()`: an exclusive lock, a fresh
     read, the change, an atomic replace, so two agents can't lose each other's updates."""
@@ -130,11 +156,11 @@ class InventoryStore:
         self._ensure()
         lock = self.path.with_suffix(self.path.suffix + ".lock")
         with open(lock, "a+") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
+            _lock(fh)
             try:
                 yield
             finally:
-                fcntl.flock(fh, fcntl.LOCK_UN)
+                _unlock(fh)
 
     def read(self) -> dict:
         with self._locked():
@@ -392,11 +418,21 @@ def reserve(inv: dict, pricing: dict, job: Job, use_remnants: bool = True) -> di
 
 
 def consume(inv: dict, job_number: str, remnants_left: list | None = None,
-            pricing: dict | None = None, note: str = "") -> dict:
+            pricing: dict | None = None, note: str = "", allow_negative: bool = False) -> dict:
+    """Take a cut job's reserved stock off on-hand. Refuses to drive any item below zero
+    unless allow_negative=True (the job really was cut from stock the system didn't know
+    about); then the item is flagged for a recount."""
     jn = _text(job_number, "job_number", 64)
     r = inv["reservations"].get(jn)
     if not r or r["status"] != "reserved":
         raise ValueError(f"No open reservation for job {jn}; reserve it first")
+    short = {code: (inv["items"][code]["on_hand"], q) for code, q in r["lines"].items()
+             if inv["items"][code]["on_hand"] - q < -1e-9}
+    if short and not allow_negative:
+        raise ValueError("Would put stock below zero: " + "; ".join(
+            f"{c} has {oh} on hand, job takes {q}" for c, (oh, q) in sorted(short.items()))
+            + ". Receive or count the stock first, or pass allow_negative=true if it was "
+              "really cut")
     went_negative = []
     for code, q in r["lines"].items():
         it = inv["items"][code]

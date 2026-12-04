@@ -185,15 +185,24 @@ def _nailer_side_ops(method, cab: Cabinet, std: ConstructionStandard, n: Nailer,
     return ops
 
 
+def standard_for(job: Job) -> ConstructionStandard:
+    """The shop's construction standard for this job: defaults plus job.construction."""
+    from .validation import standard_from_overrides
+    return standard_from_overrides(getattr(job, "construction", None))
+
+
 def _case_setup(cab: Cabinet, job: Job, std: ConstructionStandard,
                 materials: dict[str, Material] | None):
-    """Case/back material for this cabinet, and the standard with the case thickness
-    taken from the actual material (so 1/2" casework gets 1/2" geometry and 5mm dowels)."""
+    """Case/back material for this cabinet, and the standard with the case and back
+    thickness taken from the actual material (so 1/2" casework gets 1/2" geometry and 5mm
+    dowels, and a 1/2" back gets a 1/2" dado)."""
     is_open = cab.type in OPEN_TYPES
     case_mat = job.exposed_material if (is_open and job.exposed_material) else job.case_material
     back_mat = (job.exposed_back_material or job.back_material) if is_open else job.back_material
     if materials and case_mat in materials:
         std = replace(std, case_t=materials[case_mat].thickness)
+    if materials and back_mat in materials:
+        std = replace(std, back_t=materials[back_mat].thickness)
     nailer_t = (materials[job.nailer_material].thickness
                 if materials and job.nailer_material in materials else std.nailer_t)
     return std, case_mat, back_mat, nailer_t
@@ -202,7 +211,7 @@ def _case_setup(cab: Cabinet, job: Job, std: ConstructionStandard,
 def cabinet_connectors(cab: Cabinet, job: Job, std: ConstructionStandard | None = None,
                        materials: dict[str, Material] | None = None) -> Counter:
     """Case connectors for one cabinet (times its qty)."""
-    std, _, _, nailer_t = _case_setup(cab, job, std or ConstructionStandard(), materials)
+    std, _, _, nailer_t = _case_setup(cab, job, std or standard_for(job), materials)
     method = METHODS[cab.joinery or job.joinery]
     total: Counter = Counter()
     for h in _horizontals(cab, std):
@@ -219,12 +228,24 @@ def cabinet_connectors(cab: Cabinet, job: Job, std: ConstructionStandard | None 
 
 def build_parts(cab: Cabinet, job: Job, std: ConstructionStandard | None = None,
                 materials: dict[str, Material] | None = None) -> list[Part]:
-    std, case_mat, back_mat, nailer_t = _case_setup(cab, job, std or ConstructionStandard(), materials)
+    std, case_mat, back_mat, nailer_t = _case_setup(cab, job, std or standard_for(job), materials)
     method = METHODS[cab.joinery or job.joinery]
     t = std.case_t
     W, H, D, q = cab.width, cab.height, cab.depth, cab.qty
-    inside_w = W - 2 * t
     is_open = cab.type in OPEN_TYPES
+    finished = set(cab.finished_ends.upper()) & {"L", "R"}
+    prelam = (not is_open and job.finished_end_method == "prelam" and job.finished_end_laminate)
+    veneer_end = not is_open and job.exposed_material and not prelam
+    side_t = {}
+    for hand in ("L", "R"):
+        st = t
+        if hand in finished and veneer_end and materials and job.exposed_material in materials:
+            st = materials[job.exposed_material].thickness
+        elif hand in finished and prelam and materials and job.finished_end_laminate in materials:
+            lam_t = materials[job.finished_end_laminate].thickness
+            st = t + (lam_t if lam_t < 0.125 else 0.0)   # HPL face adds its thickness
+        side_t[hand] = st
+    inside_w = W - side_t["L"] - side_t["R"]   # horizontals fit between the real sides
     front_only = {"L1": True}
     parts: list[Part] = []
     horizontals = _horizontals(cab, std)
@@ -249,10 +270,7 @@ def build_parts(cab: Cabinet, job: Job, std: ConstructionStandard | None = None,
 
     # Left and right sides are mirror images: both are machined inside face up, so the
     # right side's bores are the left side's mirrored front-to-back (x -> D - x).
-    finished = set(cab.finished_ends.upper()) & {"L", "R"}
     a = std.prelam_allowance
-    prelam = (not is_open and job.finished_end_method == "prelam" and job.finished_end_laminate)
-    veneer_end = not is_open and job.exposed_material and not prelam
     for hand in ("L", "R"):
         mach = side_mach if hand == "L" else _mirror_x(side_mach, D)
         if hand in finished and prelam:
@@ -302,7 +320,7 @@ def build_parts(cab: Cabinet, job: Job, std: ConstructionStandard | None = None,
                           shelf_d, cab.adj_shelves * q, dict(front_only), exposed=is_open))
 
     parts += _fronts(cab, job, std, materials)
-    parts += _drawer_boxes(cab, job, std)
+    parts += _drawer_boxes(cab, job, std, inside_w)
     return parts
 
 
@@ -377,7 +395,8 @@ def _fronts(cab: Cabinet, job: Job, std: ConstructionStandard,
     return parts
 
 
-def _drawer_boxes(cab: Cabinet, job: Job, std: ConstructionStandard) -> list[Part]:
+def _drawer_boxes(cab: Cabinet, job: Job, std: ConstructionStandard,
+                  inside_w: float | None = None) -> list[Part]:
     if not cab.drawers:
         return []
     t, W, H, D, q = std.case_t, cab.width, cab.height, cab.depth, cab.qty
@@ -387,7 +406,7 @@ def _drawer_boxes(cab: Cabinet, job: Job, std: ConstructionStandard) -> list[Par
     else:
         fronts = [std.top_drawer_front_h] * cab.drawers
     sl = slide_length(D)
-    box_w = (W - 2 * t) - std.slide_clearance
+    box_w = (inside_w if inside_w is not None else W - 2 * t) - std.slide_clearance
     dt = std.drawer_side_t
     parts = []
     for i, fh in enumerate(fronts, 1):

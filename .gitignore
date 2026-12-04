@@ -16,3 +16,4 @@ pricing.local.json
 *.key
 *.pem
 data/
+*.egg-info/

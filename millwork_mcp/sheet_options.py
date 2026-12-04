@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .construction import ConstructionStandard
+from .construction import standard_for
 from .estimate import (build_job_parts, estimate_job, materials_from_pricing,
                        sheet_handling_and_cut_hours)
 from .machine import MachineProfile, machine_from_pricing
@@ -36,7 +36,7 @@ def compare_sheet_options(job: Job, pricing: dict, material: str | None = None,
         raise ValueError("Sheet-size comparison needs the nested-router machine profile")
     mats = materials_from_pricing(pricing)
     rate = pricing["labor"]["rate_per_hr"]
-    parts = build_job_parts(job, ConstructionStandard(), mats)
+    parts = build_job_parts(job, standard_for(job), mats)
 
     groups: dict[str, list] = {}
     for p in parts:

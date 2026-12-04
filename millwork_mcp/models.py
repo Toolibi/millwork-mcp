@@ -152,3 +152,4 @@ class Job:
     finished_end_method: str = "prelam"          # prelam | exposed_material
     finished_end_laminate: Optional[str] = None  # laminate pressed on finished ends
     nailer_material: str = "PLY-34"              # 3/4" plywood hanging nailers
+    construction: Optional[dict] = None          # shop overrides of ConstructionStandard

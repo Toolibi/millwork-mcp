@@ -17,7 +17,7 @@ from pathlib import Path
 from collections import Counter
 
 from .export import CNC_OPS, route
-from .construction import build_job_parts, cabinet_connectors, review_job, ConstructionStandard
+from .construction import standard_for, build_job_parts, cabinet_connectors, review_job, ConstructionStandard
 from .joinery import METHODS
 from .models import Job, Material, Part
 from .machine import MachineProfile, machine_from_pricing
@@ -56,12 +56,19 @@ def sheet_handling_and_cut_hours(res, machine: MachineProfile) -> float:
 
 def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = None,
                  machine: MachineProfile | None = None) -> dict:
-    std = std or ConstructionStandard()
+    std = std or standard_for(job)
     machine = machine or machine_from_pricing(pricing)
     mats = materials_from_pricing(pricing)
     hw = pricing["hardware"]
     lab = pricing["labor"]
+    from .validation import part_errors, schedule_errors
+    errs = schedule_errors(job, std, mats)
+    if errs:
+        raise ValueError("Not estimated - fix the schedule first: " + " | ".join(errs))
     parts = build_job_parts(job, std, mats)
+    errs = part_errors(parts, mats)
+    if errs:
+        raise ValueError("Not estimated - construction produced bad geometry: " + " | ".join(errs))
 
     nests: dict = {}
     material_lines = []
@@ -74,12 +81,14 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
             if "+" in key:
                 lam = key.split("+")[1]
                 prelam_sheets += res.sheet_count
-                material_lines.append(_material_line(core, mats[core], res.sheet_count,
-                                                     res.yield_pct, "core for pre-lam sheets"))
-                material_lines.append(_material_line(lam, mats[lam], res.sheet_count,
-                                                     res.yield_pct, "pressed on full sheets before nesting"))
+                n = res.sheet_count + len(res.unplaced)
+                material_lines.append(_material_line(core, mats[core], n,
+                                                     res.yield_pct, _oversize_note(res, "core for pre-lam sheets")))
+                material_lines.append(_material_line(lam, mats[lam], n,
+                                                     res.yield_pct, _oversize_note(res, "pressed on full sheets before nesting")))
             else:
-                material_lines.append(_material_line(core, mats[core], res.sheet_count, res.yield_pct))
+                material_lines.append(_material_line(core, mats[core], res.sheet_count + len(res.unplaced),
+                                                     res.yield_pct, _oversize_note(res)))
     else:
         # --- panel saw: nest what the saw really cuts (grain-match and pre-lam blanks) ---
         for code, plist in group_parts(prepare_for_saw(parts)).items():
@@ -88,7 +97,8 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
             res = nest_parts(plist, mats[code], kerf=pricing.get("kerf", 0.125),
                              trim=pricing.get("trim", 0.25))
             nests[code] = res
-            material_lines.append(_material_line(code, mats[code], res.sheet_count, res.yield_pct))
+            material_lines.append(_material_line(code, mats[code], res.sheet_count + len(res.unplaced),
+                                                 res.yield_pct, _oversize_note(res)))
 
     eb_lf = sum(p.edgeband_lf for p in parts) * (1 + pricing.get("edgeband_waste", 0.10))
     eb_cost = eb_lf * pricing["edgeband_per_lf"]
@@ -199,13 +209,28 @@ def estimate_job(job: Job, pricing: dict, std: ConstructionStandard | None = Non
     }
 
 
+def _oversize_note(res, note: str = "") -> str:
+    """Parts bigger than the sheet are not in the nest; price each as one more full sheet so
+    the quote is never short. Export is blocked until they are split or re-sized."""
+    if not res.unplaced:
+        return note
+    extra = (f"includes {len(res.unplaced)} sheet(s) for parts larger than the sheet - "
+             "priced at one full sheet each until split or ordered oversize")
+    return f"{note}; {extra}" if note else extra
+
+
+def oversize_parts(nests: dict) -> list[str]:
+    return [f"{key}: {u}" for key, res in nests.items() for u in res.unplaced]
+
+
 def _machine_flags(machine: MachineProfile, nests: dict) -> list[str]:
     flags = []
-    if not machine.is_nested:
-        return flags
     for key, res in nests.items():
         for u in res.unplaced:
             flags.append(f"{key}: {u} - will not fit the sheet with margins; split it or use a bigger sheet")
+    if not machine.is_nested:
+        return flags
+    for key, res in nests.items():
         if res.small_parts:
             flags.append(f"{key}: small parts ({', '.join(res.small_parts[:6])}"
                          f"{'...' if len(res.small_parts) > 6 else ''}) - cut first with onion skin "
