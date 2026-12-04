@@ -77,9 +77,15 @@ def test_reserve_consume_and_remnants(store):
     # re-checking a reserved job doesn't count its own reservation twice
     again = I.job_needs(kitchen(), PRICING, inv)
     assert next(l for l in again["lines"] if l["code"] == "MEL-WHT-34")["reserved_for_other_jobs"] == 0
+    # stock can't silently go below zero...
+    with store.transaction() as inv, pytest.raises(ValueError, match="below zero"):
+        I.consume(inv, "R-2611", pricing=PRICING)
+    assert store.read()["reservations"]["R-2611"]["status"] == "reserved"
+    # ...only when the person says the job really was cut
     with store.transaction() as inv:
         out = I.consume(inv, "R-2611", [{"material": "WO-RIFT-34", "length": 40, "width": 20,
-                                         "location": "Remnant rack 1"}], PRICING)
+                                         "location": "Remnant rack 1"}], PRICING,
+                        allow_negative=True)
     inv = store.read()
     assert len(out["remnants_used"]) == 2 and out["remnants_added"][0]["id"] == "R0005"
     assert inv["items"]["WO-RIFT-34"]["on_hand"] == -2 and out["warnings"]
@@ -131,6 +137,7 @@ def test_concurrent_writes_do_not_lose_updates(store):
 
 
 def test_server_tools_registered():
+    pytest.importorskip("mcp")
     from millwork_mcp import server
     names = set(server.mcp._tool_manager._tools)
     assert {"inventory_status", "check_job_materials", "reserve_job_materials",

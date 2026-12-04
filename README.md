@@ -114,6 +114,28 @@ Connector counts flow into the hardware list, and each method has its own assemb
 - **Nothing goes to a machine unverified.** Outputs are DXFs and lists for CAM import and simulation, never raw G-code sent to a router.
 - **Shop rules are configuration, not code.** Construction methods live in `ConstructionStandard`; prices live in a pricing table (JSON locally, Supabase in production). A new shop is onboarded by editing data.
 - **Review flags over silent assumptions.** Anything unusual is surfaced to the estimator instead of guessed.
+- **A person approves before anything is cut or counted.** See below.
+
+### Shop safety checks
+
+Added after a shop engineer stress-tested the server with bad and edge-case input and found 16 ways it could produce wrong parts, a short quote or stale programs. Every one now has a regression test (`tests/test_shop_review.py`).
+
+1. **Input validation.** Quantities 1-200, sizes 0-144", whole-number doors/drawers/shelves, a box big enough to have an inside, doors at least 4" wide, drawers that leave room for the doors, openings that fit in the box, drawer depth that takes a real slide, and unique cabinet tags. Any failure blocks the job instead of being a warning.
+2. **Geometry check after construction.** Every part must have a positive size, and every bore, hinge cup and dado must sit on its part. Back dadoes take their width from the back material. The inside width comes from the real side thickness, including 1/2" or veneered finished ends.
+3. **Production approval gate.** `estimate_and_export` first returns a preview (estimate, review flags, approval code) and writes nothing. Files are written only after approval. Where the AI app supports it, the server asks the person directly; otherwise the code is required. The code is tied to that exact job and price list, so any change needs a new approval. Parts bigger than the sheet are priced and block export.
+4. **Clean exports.** Each export replaces only the files from that job's previous export, so a removed cabinet can't leave old programs behind. No two parts can write the same file.
+5. **Inventory approval.** All six stock-changing tools preview first and need approval tied to the stock as it was at preview. Stock can't go below zero unless the person says the job was really cut. File locking works on Windows and Linux.
+6. **Your own standard.** `get_construction_standard` shows every construction setting. A job can override any of them with `"construction": {...}`, and the overrides are range-checked.
+
+A second stress test of v0.6.0 found 9 more issues. All are fixed, each with a test (`tests/test_shop_review_2.py`):
+
+- **Depth vs. thickness.** No blind bore, hinge cup or dado may leave less than 1/8" of material, so a 1/2" cup in a 1/2" door or a 1" dado in a 3/4" side is blocked. Through-holes must match the panel.
+- **Strict numbers.** `2.0` doors is read as 2, `201.0` is still over the limit, and NaN and fractions are rejected. Negative or non-numeric prices, rates and sheet sizes in the price list stop the quote.
+- **Transactional exports.** Files are written to a staging folder and moved into place only when every one has been written. The previous export's leftovers are removed last. If anything fails part way, the previous export is untouched.
+- **Approval codes** are bound to the job, the whole price list, the whole machine profile and the output folder. Each code works once and expires after 15 minutes (`MILLWORK_APPROVAL_TTL`). Codes are signed with a private key: `MILLWORK_APPROVAL_SECRET`, or a random key created in `~/.millwork-mcp` (`MILLWORK_KEY_DIR`) and readable only by its owner.
+- **Windows-safe names.** Tags that differ only by case (`X` / `x`) are refused.
+- **Drawer clearance.** The 1.5" front-to-box clearance is never overridden. Fronts too short for a 3" box are an error.
+- **Oversize pricing.** A part larger than the standard sheet is priced on the cheapest bigger sheet the supplier sells that actually holds it. If none does, the quote is marked `price_complete: false`.
 
 ## Related work
 
@@ -170,14 +192,15 @@ Then: *"Here's the kitchen elevation PDF. Extract the cabinet schedule, review i
 | `build_cutlist` | Explodes cabinets into parts using the construction standard |
 | `nest_sheets` | Nests one material for the shop's machine: router nest with cut order, or panel-saw rip/crosscut list |
 | `get_machine_profile` | Machine settings with their source, and which are still unconfirmed |
-| `estimate_and_export` | Full estimate plus all shop files |
+| `estimate_and_export` | Full estimate plus all shop files: preview first, files only after approval |
+| `get_construction_standard` | Every construction setting, overridable per job |
 | `list_joinery_methods` | Describes each joinery method so the AI can recommend one |
 | `get_pricing` | Returns the pricing table so the AI can explain the number |
 | `compare_sheet_sizes` | Same parts on every sheet size and core the supplier sells, with the cheapest option |
 | `inventory_status` | On hand, reserved, available, reorder status, stock value, offcuts on the rack |
 | `check_job_materials` | What a job takes from stock, what's short, and which offcuts replace full sheets |
 | `purchase_list` | Draft order: shortages for reserved jobs plus items at their reorder point, in pack sizes |
-| `reserve_job_materials` | Sets stock and offcuts aside for a released job *(changes stock)* |
+| `reserve_job_materials` | Sets stock and offcuts aside for a released job *(changes stock, needs approval)* |
 | `consume_job_materials` | Job cut: takes its stock off on-hand, removes used offcuts, racks new ones *(changes stock)* |
 | `release_job_materials` | Cancels a reservation *(changes stock)* |
 | `receive_stock` / `count_stock` | Deliveries and physical counts, with reorder points *(changes stock)* |
@@ -185,7 +208,7 @@ Then: *"Here's the kitchen elevation PDF. Extract the cabinet schedule, review i
 
 ### Inventory control
 
-Stock needs come from the same nest and hardware count as the estimate, so the quote, the shop files and the stock never disagree. Available = on hand − reserved; a negative number is a shortage and lands on the purchase list. Offcuts at least 12" on a side are racked by size and location, and the next job's check tries its loose parts on them first. Grain-matched fronts always come from full sheets, and a remnant is only used when it saves a full sheet. Every change is written atomically under a file lock with an audit log. In hosted mode, `MILLWORK_INVENTORY` points at persistent storage (`/home/data/inventory.json` on App Service). `examples/inventory.json` is sample stock, so replace it with a real count before relying on it.
+Stock needs come from the same nest and hardware count as the estimate, so the quote, the shop files and the stock never disagree. Available = on hand − reserved; a negative number is a shortage and lands on the purchase list. Offcuts at least 12" on a side are racked by size and location, and the next job's check tries its loose parts on them first. Grain-matched fronts always come from full sheets, and a remnant is only used when it saves a full sheet. Every change is previewed, approved, then written atomically under a file lock (Windows and Linux) with an audit log. In hosted mode, `MILLWORK_INVENTORY` points at persistent storage (`/home/data/inventory.json` on App Service). `examples/inventory.json` is sample stock, so replace it with a real count before relying on it.
 
 ## DXF layer convention
 
