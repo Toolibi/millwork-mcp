@@ -141,9 +141,12 @@ def part_to_dxf(part: Part, material: Material, path: Path) -> Path:
 
 def export_part_dxfs(parts: list[Part], materials: dict[str, Material], out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    files = []
+    files, seen = [], set()
     for p in parts:  # plain panels still get an outline so the CAM can cut them
         fname = out_dir / f"{_safe(p.cabinet_tag)}_{_safe(p.name)}.dxf"
+        if fname.name.lower() in seen:   # never let one part's program overwrite another's
+            raise ValueError(f"Two parts would write {fname.name} - rename a cabinet tag")
+        seen.add(fname.name.lower())
         files.append(part_to_dxf(p, materials[p.material], fname))
     return files
 

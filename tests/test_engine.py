@@ -12,7 +12,14 @@ from millwork_mcp.construction import build_parts, hinge_count, slide_length, re
 from millwork_mcp.estimate import estimate_job, load_pricing, materials_from_pricing
 from millwork_mcp.models import Cabinet, Job, Material, Part
 from millwork_mcp.nesting import nest_parts
-from millwork_mcp.pipeline import job_from_dict, run_job
+from millwork_mcp.pipeline import job_from_dict, run_job as _run_job
+
+
+def run_job(job, pricing, out, **kw):
+    """Preview, then approve - the same two steps a person takes."""
+    preview = _run_job(job, pricing, out, **kw)
+    assert preview["status"] == "needs_approval" and preview["files"] == {}
+    return _run_job(job, pricing, out, approval=preview["approval_code"], **kw)
 
 ROOT = Path(__file__).resolve().parent.parent
 PRICING = load_pricing(ROOT / "examples" / "pricing.json")
